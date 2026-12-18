@@ -20,10 +20,11 @@ from torch.utils.data import Dataset, DataLoader
 
 try:
     import mamba_ssm
-    _HAS_MAMBA = True
-except ImportError:
-    _HAS_MAMBA = False
-    print("[WARN] mamba_ssm not installed, a pure-PyTorch SSM fallback block is used")
+except ImportError as e:
+    raise ImportError(
+        "mamba_ssm is required by UniNILM (the bidirectional Mamba layers are built on it). "
+        "Install it with: pip install mamba-ssm (a CUDA toolkit and a GPU are required)."
+    ) from e
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_PATH = os.environ.get('AMPDS2_PATH', os.path.join(SCRIPT_DIR, 'data', 'ampds2_aligned.csv'))
@@ -158,41 +159,19 @@ class ResidualConvBlock(nn.Module):
         return self.relu(x + residual)
 
 
-if _HAS_MAMBA:
-    class BidirectionalMambaBlock(nn.Module):
-        def __init__(self, d_model=64, d_state=16, d_conv=4, expand=2):
-            super().__init__()
-            self.mamba_forward = mamba_ssm.Mamba(d_model=d_model, d_state=d_state, d_conv=d_conv, expand=expand)
-            self.mamba_backward = mamba_ssm.Mamba(d_model=d_model, d_state=d_state, d_conv=d_conv, expand=expand)
-            self.norm = nn.LayerNorm(d_model)
+class BidirectionalMambaBlock(nn.Module):
+    def __init__(self, d_model=64, d_state=16, d_conv=4, expand=2):
+        super().__init__()
+        self.mamba_forward = mamba_ssm.Mamba(d_model=d_model, d_state=d_state, d_conv=d_conv, expand=expand)
+        self.mamba_backward = mamba_ssm.Mamba(d_model=d_model, d_state=d_state, d_conv=d_conv, expand=expand)
+        self.norm = nn.LayerNorm(d_model)
 
-        def forward(self, x):
-            fwd = self.mamba_forward(x)
-            x_rev = torch.flip(x, dims=[1])
-            rev = self.mamba_backward(x_rev)
-            rev = torch.flip(rev, dims=[1])
-            return self.norm(fwd + rev)
-else:
-    class BidirectionalMambaBlock(nn.Module):
-        def __init__(self, d_model=64, d_state=16, d_conv=4, expand=2):
-            super().__init__()
-            self.d_model = d_model
-            self.d_inner = int(d_model * expand)
-            self.in_proj = nn.Linear(d_model, self.d_inner * 2)
-            self.conv1d = nn.Conv1d(self.d_inner, self.d_inner, d_conv, groups=self.d_inner, padding=d_conv-1)
-            self.out_proj = nn.Linear(self.d_inner, d_model)
-            self.norm = nn.LayerNorm(d_model)
-
-        def forward(self, x):
-            residual = x
-            x = self.norm(x)
-            x_proj = self.in_proj(x)
-            x_conv, x_ssm = x_proj.chunk(2, dim=-1)
-            x_conv = x_conv.transpose(1, 2)
-            x_conv = self.conv1d(x_conv)[:, :, :x.size(1)]
-            x_conv = F.silu(x_conv).transpose(1, 2)
-            x_out = self.out_proj(x_conv + x_ssm)
-            return residual + x_out
+    def forward(self, x):
+        fwd = self.mamba_forward(x)
+        x_rev = torch.flip(x, dims=[1])
+        rev = self.mamba_backward(x_rev)
+        rev = torch.flip(rev, dims=[1])
+        return self.norm(fwd + rev)
 
 
 class UniNILM(nn.Module):
@@ -528,7 +507,12 @@ def main(data_path=DATA_PATH, appliance_names=None, n_epochs=40, lr=1e-4,
     print(f"{prefix}" + "=" * 70, flush=True)
 
     os.makedirs(RESULT_DIR, exist_ok=True)
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    if not torch.cuda.is_available():
+        raise RuntimeError(
+            "UniNILM requires a CUDA-capable GPU: the bidirectional Mamba layers run on the "
+            "mamba_ssm selective-scan CUDA kernels and have no CPU implementation."
+        )
+    device = torch.device('cuda')
     print(f"{prefix}Device: {device}", flush=True)
 
     train_ds = NILMDataset(data_path, seq_length=SEQ_LENGTH, split='train', train_size=train_size,
