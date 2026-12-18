@@ -7,14 +7,16 @@ warnings.filterwarnings('ignore')
 CODE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CODE)
 import numpy as np, torch
-from baseline_experiments_v3 import BiMamba, NILMDataset, SEQ_LENGTH, APPLIANCE_NAMES
+from train_uninilm import UniNILM, NILMDataset, SEQ_LENGTH, APPLIANCE_NAMES
 
 DATA = os.environ.get('AMPDS2_PATH', os.path.join(CODE, 'data', 'ampds2_aligned.csv'))
-DEV=torch.device('cuda'); TRAIN=VAL=40320
+CKPT = os.environ.get('UNINILM_AMPDS2_CKPT', os.path.join(CODE, 'trained_models', 'uninilm_ampds2_week4.pt'))
+DEV=torch.device('cuda' if torch.cuda.is_available() else 'cpu'); TRAIN=VAL=40320
 ds = NILMDataset(DATA, seq_length=SEQ_LENGTH, split='test', train_size=TRAIN, val_size=VAL, appliance_columns=APPLIANCE_NAMES)
 sel = np.arange(0, len(ds), SEQ_LENGTH)
-m = BiMamba(input_dim=1, n_appliances=8, d_model=64).to(DEV)
-m.load_state_dict(torch.load(os.path.join(CODE,'trained_models/bimamba_daygate_ampds2/ampds2_week4_best.pt'), map_location=DEV, weights_only=False))
+m = UniNILM(input_dim=1, n_appliances=8, d_model=64).to(DEV)
+ck = torch.load(CKPT, map_location='cpu', weights_only=False)
+m.load_state_dict(ck['model_state_dict'] if isinstance(ck, dict) and 'model_state_dict' in ck else ck)
 m.eval()
 
 def eval_with_drop(drop_rate, seed=42):

@@ -5,10 +5,10 @@ warnings.filterwarnings('ignore')
 CODE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CODE)
 import numpy as np, torch
-from baseline_experiments_v3 import BiMamba, NILMDataset, SEQ_LENGTH
+from train_uninilm import UniNILM, NILMDataset, SEQ_LENGTH
 
 DATA = os.environ.get('UKDALE_PATH', os.path.join(CODE, 'data', 'house_1_prepared.csv'))
-CKPT = os.path.join(CODE, 'trained_models/bimamba_daygate_ukdale/ukdale_week4_best.pt')
+CKPT = os.environ.get('UNINILM_UKDALE_CKPT', os.path.join(CODE, 'trained_models', 'uninilm_ukdale_week4.pt'))
 APPS = ['dishwasher', 'hairdryer', 'kettle', 'microwave', 'toaster']
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 TRAIN = VAL = 1440 * 7 * 4
@@ -19,7 +19,7 @@ ds = NILMDataset(DATA, seq_length=SEQ_LENGTH, split='test',
 sel = np.arange(0, len(ds), SEQ_LENGTH)
 print(f'test windows: {len(sel)} (covers {len(sel)*SEQ_LENGTH} steps)', flush=True)
 
-model = BiMamba(input_dim=1, n_appliances=5, d_model=64).to(DEVICE)
+model = UniNILM(input_dim=1, n_appliances=5, d_model=64).to(DEVICE)
 ck = torch.load(CKPT, map_location='cpu', weights_only=False)
 sd = ck['model_state_dict'] if isinstance(ck, dict) and 'model_state_dict' in ck else ck
 model.load_state_dict(sd)

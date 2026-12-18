@@ -1,4 +1,4 @@
-"""Generate the MAE vs. number of concurrent loads comparison figure (UniNILM / Mamba2NILM / Seq2Seq)."""
+"""Generate the MAE vs. number of concurrent loads figure for UniNILM."""
 import os
 import json
 import matplotlib
@@ -13,18 +13,12 @@ os.makedirs(OUT_DIR, exist_ok=True)
 with open(os.path.join(OUT_DIR, 'concurrent_analysis.json')) as f:
     uni_data = json.load(f)
 uninilm_fine = {int(k): v['mae'] for k, v in uni_data['fine'].items()}
-with open(os.path.join(OUT_DIR, 'concurrent_baselines.json')) as f:
-    base = json.load(f)
-m2n_fine = {int(k): v['mae'] for k, v in base['Mamba2NILM']['fine'].items()}
-seq_fine = {int(k): v['mae'] for k, v in base['Seq2Seq']['fine'].items()}
 
-# bins with adequate support: 2-7 concurrent appliances
-xs = [2, 3, 4, 5, 6, 7]
+# bins with adequate support: 2-7 concurrent appliances (bins absent from the run are skipped)
+xs = [x for x in (2, 3, 4, 5, 6, 7) if x in uninilm_fine and uninilm_fine[x] == uninilm_fine[x]]
 uni = [uninilm_fine[x] for x in xs]
-m2n = [m2n_fine[x] for x in xs]
-seq = [seq_fine[x] for x in xs]
 
-# Number of timesteps for each concurrent count (from the UniNILM run)
+# Number of timesteps for each concurrent count
 steps = {int(k): v['n_steps'] for k, v in uni_data['fine'].items()}
 
 plt.rcParams['font.family'] = 'serif'
@@ -37,8 +31,6 @@ plt.rcParams['ytick.labelsize'] = 11
 
 fig, ax = plt.subplots(figsize=(6.2, 4.2))
 ax.plot(xs, uni, 'o-', color='#1a9850', linewidth=2.2, markersize=7, label='UniNILM (ours)')
-ax.plot(xs, m2n, 's--', color='#d73027', linewidth=1.8, markersize=6, label='Mamba2NILM')
-ax.plot(xs, seq, '^:', color='#4575b4', linewidth=1.8, markersize=6, label='Seq2Seq')
 
 # Annotate the number of samples at each point (optional, small font)
 for x in xs:
@@ -56,9 +48,8 @@ fig.savefig(os.path.join(OUT_DIR, 'concurrent_analysis.pdf'))
 fig.savefig(os.path.join(OUT_DIR, 'concurrent_analysis.png'), dpi=300)
 print('saved concurrent_analysis.pdf / .png')
 
-# Print the three-tier comparison (for the manuscript text)
-print('\nLight/busy/overall MAE:')
-for name, g in [('UniNILM', uni_data['groups']),
-                ('Mamba2NILM', base['Mamba2NILM']['groups']),
-                ('Seq2Seq', base['Seq2Seq']['groups'])]:
-    print(f"  {name}: light={g['light_2_3']['mae']}, busy={g['busy_4plus']['mae']}, overall={g['overall']['mae']}")
+# Print the three-tier summary (for the manuscript text)
+g = uni_data['groups']
+print('\nIsolated/light/busy/overall MAE:')
+print(f"  UniNILM: isolated={g['isolated_0_1']['mae']}, light={g['light_2_3']['mae']}, "
+      f"busy={g['busy_4plus']['mae']}, overall={g['overall']['mae']}")

@@ -1,31 +1,32 @@
 # -*- coding: utf-8 -*-
-"""Event-level ATP/ITP on the test set under calibrated thresholds. UniNILM vs Mamba2NILM vs Seq2Seq."""
+"""UniNILM event-level ATP/ITP on the test set under calibrated thresholds
+(thresholds read from onoff_calibrated.json)."""
 import sys, os, json, warnings
 warnings.filterwarnings('ignore')
 CODE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CODE)
 import numpy as np, torch
-from baseline_experiments_v3 import BiMamba, Mamba2NILM, Seq2Seq, NILMDataset, SEQ_LENGTH, APPLIANCE_NAMES
+from train_uninilm import UniNILM, NILMDataset, SEQ_LENGTH, APPLIANCE_NAMES
 
 DATA = os.environ.get('AMPDS2_PATH', os.path.join(CODE, 'data', 'ampds2_aligned.csv'))
 OUT_DIR = os.path.join(CODE, 'results')
 os.makedirs(OUT_DIR, exist_ok=True)
-DEV = torch.device('cuda'); TRAIN = VAL = 40320; MIN_EV = 5
+CKPT = os.environ.get('UNINILM_AMPDS2_CKPT', os.path.join(CODE, 'trained_models', 'uninilm_ampds2_week4.pt'))
+DEV = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+TRAIN = VAL = 40320; MIN_EV = 5
 
 ds = NILMDataset(DATA, seq_length=SEQ_LENGTH, split='test', train_size=TRAIN, val_size=VAL, appliance_columns=APPLIANCE_NAMES)
 sel = np.arange(0, len(ds), SEQ_LENGTH)
 
 def iter_preds(model, batch=64):
-    supports='day_type' in model.forward.__code__.co_varnames
     with torch.no_grad():
         for i in range(0, len(sel), batch):
             idxs = sel[i:i+batch]
             ins, raws, tgts, poss, days = [], [], [], [], []
             for j in idxs:
                 a,b,c,d,e = ds[int(j)]; ins.append(a); raws.append(b); tgts.append(c); poss.append(d); days.append(e)
-            ti=torch.stack(ins).to(DEV); tr=torch.stack(raws).to(DEV); sp=torch.stack(poss).squeeze(-1).to(DEV)
-            if supports: out,_,_,_ = model(ti, tr, sp, torch.stack(days).to(DEV))
-            else: out,_,_,_ = model(ti, tr, sp)
+            out,_,_,_ = model(torch.stack(ins).to(DEV), torch.stack(raws).to(DEV),
+                              torch.stack(poss).to(DEV), torch.stack(days).to(DEV))
             yield out.float().cpu().numpy(), torch.stack(tgts).numpy()
 
 def events(binary):
@@ -44,7 +45,7 @@ def atp_itp_for_app(model, k, th):
     atp=itp=miss=fpev=0
     for pred, tgt in iter_preds(model):
         for b in range(pred.shape[0]):
-            p = pred[b,:,0] if pred.shape[2]==1 else pred[b,:,k]
+            p = pred[b,:,k]
             t = tgt[b,:,k]
             valid = ~np.isnan(t)
             p_on = (p>th)&valid; t_on = (t>th)&valid
@@ -65,42 +66,26 @@ def atp_itp_for_app(model, k, th):
             fpev += len(p_ev)-len(used)
     return atp,itp,miss,fpev
 
-def run_all(model, ths, apps=None):
-    apps = apps or APPLIANCE_NAMES
-    per={}
-    for k,a in enumerate(APPLIANCE_NAMES):
-        if a not in apps: continue
-        atp,itp,miss,fpev = atp_itp_for_app(model, k, ths[a])
-        per[a]={'atp':atp,'itp':itp,'miss':miss,'fp_ev':fpev}
-    return per
-
 ths = json.load(open(os.path.join(OUT_DIR, 'onoff_calibrated.json')))
 th_uni = {a: ths['UniNILM']['per'][a]['th'] for a in APPLIANCE_NAMES}
-th_m2n = {a: ths['Mamba2NILM']['per'][a]['th'] for a in APPLIANCE_NAMES}
-th_seq = {a: ths['Seq2Seq']['per'][a]['th'] for a in APPLIANCE_NAMES}
 
-res={}
-m = BiMamba(input_dim=1, n_appliances=8, d_model=64).to(DEV)
-m.load_state_dict(torch.load(os.path.join(CODE,'trained_models/bimamba_daygate_ampds2/ampds2_week4_best.pt'), map_location=DEV, weights_only=False)); m.eval()
-res['UniNILM']=run_all(m,th_uni); print('UniNILM done', flush=True)
+res = {}
+m = UniNILM(input_dim=1, n_appliances=8, d_model=64).to(DEV)
+ck = torch.load(CKPT, map_location='cpu', weights_only=False)
+m.load_state_dict(ck['model_state_dict'] if isinstance(ck, dict) and 'model_state_dict' in ck else ck)
+m.eval()
 
-m = Mamba2NILM(input_dim=1, n_appliances=8).to(DEV)
-m.load_state_dict(torch.load(os.path.join(CODE,'trained_models/ampds2_4w_Mamba2NILM.pt'), map_location=DEV, weights_only=False)); m.eval()
-res['Mamba2NILM']=run_all(m,th_m2n); print('Mamba2NILM done', flush=True)
-
-seq={}
-for k in range(8):
-    a = APPLIANCE_NAMES[k]
-    mm = Seq2Seq(input_dim=1, n_appliances=1).to(DEV)
-    mm.load_state_dict(torch.load(os.path.join(CODE,f'trained_models/ampds2_4w_Seq2Seq_app{k}.pt'), map_location=DEV, weights_only=False)); mm.eval()
-    seq[a] = run_all(mm, {a: th_seq[a]}, apps=[a])[a]
-res['Seq2Seq']=seq; print('Seq2Seq done', flush=True)
+per = {}
+for k, a in enumerate(APPLIANCE_NAMES):
+    atp, itp, miss, fpev = atp_itp_for_app(m, k, th_uni[a])
+    per[a] = {'atp': atp, 'itp': itp, 'miss': miss, 'fp_ev': fpev}
+res['UniNILM'] = per
+print('UniNILM done', flush=True)
 
 json.dump(res, open(os.path.join(OUT_DIR, 'atp_itp_calibrated.json'), 'w'), ensure_ascii=False, indent=2)
-for name in ['UniNILM','Mamba2NILM','Seq2Seq']:
-    atp=sum(res[name][a]['atp'] for a in APPLIANCE_NAMES if res[name][a])
-    itp=sum(res[name][a]['itp'] for a in APPLIANCE_NAMES if res[name][a])
-    miss=sum(res[name][a]['miss'] for a in APPLIANCE_NAMES if res[name][a])
-    fpev=sum(res[name][a]['fp_ev'] for a in APPLIANCE_NAMES if res[name][a])
-    print(f'{name}: ATP={atp} ITP={itp} Miss={miss} FP_ev={fpev} ATPrate={atp/(atp+itp+miss):.3f}', flush=True)
+atp=sum(per[a]['atp'] for a in APPLIANCE_NAMES)
+itp=sum(per[a]['itp'] for a in APPLIANCE_NAMES)
+miss=sum(per[a]['miss'] for a in APPLIANCE_NAMES)
+fpev=sum(per[a]['fp_ev'] for a in APPLIANCE_NAMES)
+print(f'UniNILM: ATP={atp} ITP={itp} Miss={miss} FP_ev={fpev} ATPrate={atp/(atp+itp+miss):.3f}', flush=True)
 print('Saved', flush=True)

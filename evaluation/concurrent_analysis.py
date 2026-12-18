@@ -11,12 +11,12 @@ sys.path.insert(0, CODE)
 
 import numpy as np
 import torch
-from baseline_experiments_v3 import BiMamba, NILMDataset, SEQ_LENGTH, APPLIANCE_NAMES
+from train_uninilm import UniNILM, NILMDataset, SEQ_LENGTH, APPLIANCE_NAMES
 
 DATA_PATH = os.environ.get('AMPDS2_PATH', os.path.join(CODE, 'data', 'ampds2_aligned.csv'))
 OUT_DIR = os.path.join(CODE, 'results')
 os.makedirs(OUT_DIR, exist_ok=True)
-CKPT = os.path.join(CODE, 'trained_models/bimamba_daygate_ampds2/ampds2_week4_best.pt')
+CKPT = os.environ.get('UNINILM_AMPDS2_CKPT', os.path.join(CODE, 'trained_models', 'uninilm_ampds2_week4.pt'))
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 TRAIN_SIZE, VAL_SIZE = 40320, 40320   # week4 configuration
 ON_THRESH = 10.0                       # same as the paper's F1 threshold
@@ -28,7 +28,7 @@ ds = NILMDataset(DATA_PATH, seq_length=SEQ_LENGTH, split='test',
                  train_size=TRAIN_SIZE, val_size=VAL_SIZE, appliance_columns=APPLIANCE_NAMES)
 print(f'test samples (overlapping): {len(ds)}', flush=True)
 
-model = BiMamba(input_dim=1, n_appliances=8, d_model=64).to(DEVICE)
+model = UniNILM(input_dim=1, n_appliances=8, d_model=64).to(DEVICE)
 ckpt = torch.load(CKPT, map_location='cpu', weights_only=False)
 sd = ckpt['model_state_dict'] if isinstance(ckpt, dict) and 'model_state_dict' in ckpt else ckpt
 model.load_state_dict(sd)
@@ -118,7 +118,7 @@ tot = group(0, None)
 print('\n  [overall all]:', json.dumps(tot, ensure_ascii=False))
 
 result = {
-    'model': 'ampds2_week4_best.pt',
+    'model': 'uninilm_ampds2_week4.pt',
     'threshold_W': ON_THRESH,
     'fine': fine,
     'groups': {'isolated_0_1': g0, 'light_2_3': g1, 'busy_4plus': g2, 'overall': tot},

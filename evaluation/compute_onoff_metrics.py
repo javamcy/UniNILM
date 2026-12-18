@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
-"""AMPds2 week4 on/off detection metrics: step-level F1/Precision/Recall + event-level ATP/ITP.
-UniNILM vs Mamba2NILM vs Seq2Seq. Threshold 10 W, minimum event length 5 steps."""
+"""AMPds2 week4 on/off detection metrics for UniNILM:
+step-level F1/Precision/Recall + event-level ATP/ITP. Threshold 10 W, minimum event length 5 steps."""
 import sys, os, json, warnings
 warnings.filterwarnings('ignore')
 CODE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CODE)
 import numpy as np, torch
-from baseline_experiments_v3 import BiMamba, Mamba2NILM, Seq2Seq, NILMDataset, SEQ_LENGTH, APPLIANCE_NAMES
+from train_uninilm import UniNILM, NILMDataset, SEQ_LENGTH, APPLIANCE_NAMES
 
 DATA = os.environ.get('AMPDS2_PATH', os.path.join(CODE, 'data', 'ampds2_aligned.csv'))
 OUT_DIR = os.path.join(CODE, 'results')
 os.makedirs(OUT_DIR, exist_ok=True)
+CKPT = os.environ.get('UNINILM_AMPDS2_CKPT', os.path.join(CODE, 'trained_models', 'uninilm_ampds2_week4.pt'))
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 TRAIN = VAL = 40320
 TH = 10.0
@@ -21,7 +22,12 @@ ds = NILMDataset(DATA, seq_length=SEQ_LENGTH, split='test', train_size=TRAIN, va
 sel = np.arange(0, len(ds), SEQ_LENGTH)
 print(f'windows: {len(sel)}', flush=True)
 
-def iter_preds(model, batch=64):
+model = UniNILM(input_dim=1, n_appliances=8, d_model=64).to(DEVICE)
+ck = torch.load(CKPT, map_location='cpu', weights_only=False)
+model.load_state_dict(ck['model_state_dict'] if isinstance(ck, dict) and 'model_state_dict' in ck else ck)
+model.eval()
+
+def iter_preds(batch=64):
     with torch.no_grad():
         for i in range(0, len(sel), batch):
             idxs = sel[i:i+batch]
@@ -30,7 +36,7 @@ def iter_preds(model, batch=64):
                 a, b, c, d, e = ds[int(j)]
                 ins.append(a); raws.append(b); tgts.append(c); poss.append(d); days.append(e)
             out, _, _, _ = model(torch.stack(ins).to(DEVICE), torch.stack(raws).to(DEVICE),
-                                 torch.stack(poss).squeeze(-1).to(DEVICE))
+                                 torch.stack(poss).to(DEVICE), torch.stack(days).to(DEVICE))
             yield out.float().cpu().numpy(), torch.stack(tgts).numpy()
 
 def events(binary):
@@ -76,43 +82,14 @@ def onoff_1col(p, t):
             'precision': prec, 'recall': rec, 'f1': f1,
             'atp': atp, 'itp': itp, 'miss': miss, 'fp_ev': fp_ev}
 
-def run(name, model, app_idx=None):
-    print(f'--- {name} ---', flush=True)
-    per = {a: {'tp':0,'fp':0,'fn':0,'atp':0,'itp':0,'miss':0,'fp_ev':0} for a in APPLIANCE_NAMES}
-    for pred, tgt in iter_preds(model):
-        if app_idx is not None:
-            for b in range(pred.shape[0]):
-                r = onoff_1col(pred[b, :, 0], tgt[b, :, app_idx])
-                if r:
-                    for kk in per[APPLIANCE_NAMES[app_idx]]: per[APPLIANCE_NAMES[app_idx]][kk] += r[kk]
-        else:
-            for b in range(pred.shape[0]):
-                for k in range(8):
-                    r = onoff_1col(pred[b, :, k], tgt[b, :, k])
-                    if r:
-                        for kk in per[APPLIANCE_NAMES[k]]: per[APPLIANCE_NAMES[k]][kk] += r[kk]
-    return per
-
-results = {}
-
-m = BiMamba(input_dim=1, n_appliances=8, d_model=64).to(DEVICE)
-m.load_state_dict(torch.load(os.path.join(CODE, 'trained_models/bimamba_daygate_ampds2/ampds2_week4_best.pt'),
-                             map_location='cpu', weights_only=False))
-results['UniNILM'] = run('UniNILM', m)
-
-m = Mamba2NILM(input_dim=1, n_appliances=8).to(DEVICE)
-m.load_state_dict(torch.load(os.path.join(CODE, 'trained_models/ampds2_4w_Mamba2NILM.pt'),
-                             map_location='cpu', weights_only=False))
-results['Mamba2NILM'] = run('Mamba2NILM', m)
-
-seq = {a: {'tp':0,'fp':0,'fn':0,'atp':0,'itp':0,'miss':0,'fp_ev':0} for a in APPLIANCE_NAMES}
-for k in range(8):
-    mm = Seq2Seq(input_dim=1, n_appliances=1).to(DEVICE)
-    mm.load_state_dict(torch.load(os.path.join(CODE, f'trained_models/ampds2_4w_Seq2Seq_app{k}.pt'),
-                                  map_location='cpu', weights_only=False))
-    r = run(f'Seq2Seq app{k}', mm, app_idx=k)
-    seq[APPLIANCE_NAMES[k]] = r[APPLIANCE_NAMES[k]]
-results['Seq2Seq'] = seq
+print('--- UniNILM ---', flush=True)
+per = {a: {'tp':0,'fp':0,'fn':0,'atp':0,'itp':0,'miss':0,'fp_ev':0} for a in APPLIANCE_NAMES}
+for pred, tgt in iter_preds():
+    for b in range(pred.shape[0]):
+        for k in range(8):
+            r = onoff_1col(pred[b, :, k], tgt[b, :, k])
+            if r:
+                for kk in per[APPLIANCE_NAMES[k]]: per[APPLIANCE_NAMES[k]][kk] += r[kk]
 
 def aggregate(per):
     agg = {'tp':0,'fp':0,'fn':0,'atp':0,'itp':0,'miss':0,'fp_ev':0}
@@ -128,12 +105,12 @@ def aggregate(per):
             'atp': agg['atp'], 'itp': agg['itp'], 'miss': agg['miss'], 'fp_ev': agg['fp_ev'],
             'atp_rate': round(atp_rate,3)}
 
-out = {name: aggregate(per) for name, per in results.items()}
+out = {'UniNILM': aggregate(per)}
 print('\n===== Overall on/off metrics (AMPds2 week4) =====')
 for name, d in out.items():
     print(f'  {name:12s}: F1={d["f1"]:.3f} P={d["precision"]:.3f} R={d["recall"]:.3f} '
           f'ATP={d["atp"]} ITP={d["itp"]} Miss={d["miss"]} FPev={d["fp_ev"]} ATPrate={d["atp_rate"]:.3f}')
 
 with open(os.path.join(OUT_DIR, 'onoff_metrics.json'), 'w') as f:
-    json.dump({'overall': out, 'per_appliance': results}, f, ensure_ascii=False, indent=2)
+    json.dump({'overall': out, 'per_appliance': {'UniNILM': per}}, f, ensure_ascii=False, indent=2)
 print('Saved -> onoff_metrics.json')
