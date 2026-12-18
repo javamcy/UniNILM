@@ -1,6 +1,6 @@
-# UniNILM — Training and Supplementary Evaluation Code
+# UniNILM — Training Code
 
-Code accompanying the paper *UniNILM: A Lightweight Multi-Output Network with Bidirectional Mamba and Day-Type Adaptive Gating for Edge NILM*. The repository contains the training/evaluation script of UniNILM and a set of supplementary evaluation scripts covering on/off (event) detection, robustness to data-transmission drops, concurrent-load analysis, and cross-household generalization.
+Code accompanying the paper *UniNILM: A Lightweight Multi-Output Network with Bidirectional Mamba and Day-Type Adaptive Gating for Edge NILM*. The repository contains the UniNILM model and the training/evaluation script used to produce the main results.
 
 ---
 
@@ -10,23 +10,13 @@ Code accompanying the paper *UniNILM: A Lightweight Multi-Output Network with Bi
 UniNILM/
 ├── README.md                          # This file
 ├── train_uninilm.py                   # UniNILM model + training/evaluation script
-├── evaluation/                        # Supplementary evaluation scripts
-│   ├── concurrent_analysis.py         # Concurrent-load analysis (AMPds2 week4)
-│   ├── make_concurrent_figure.py      # Figure: MAE vs. number of concurrently active appliances
-│   ├── compute_onoff_metrics.py       # On/off metrics with a fixed 10 W threshold
-│   ├── compute_onoff_calibrated.py    # On/off metrics with per-appliance calibrated thresholds
-│   ├── atp_itp_calibrated.py          # Event-level ATP/ITP under calibrated thresholds
-│   ├── dropout_sim.py                 # Robustness to data-transmission drops
-│   ├── cross_rerun.py                 # Cross-household (UKDALE House1 -> House5) evaluation
-│   └── verify_ukdale_mae.py           # Per-appliance UKDALE MAE sanity check
 ├── data/                              # Datasets (not included; see "How to Run")
-├── trained_models/                    # Checkpoints (not included; produced by training)
-└── results/                           # JSON outputs and figures (created at run time)
+└── trained_models/                    # Checkpoints (not included; produced by training)
 ```
 
 ---
 
-## Main Script: `train_uninilm.py`
+## Script: `train_uninilm.py`
 
 This is the core script of the repository. It defines the data pipeline, the UniNILM model, and the training/evaluation protocol used to produce the main results.
 
@@ -42,7 +32,7 @@ This is the core script of the repository. It defines the data pipeline, the Uni
 # Train and evaluate on the default AMPds2 file (8-week split)
 python train_uninilm.py
 
-# The 4-week configuration used by the evaluation scripts below
+# The 4-week configuration used for the reported results
 python train_uninilm.py --train-weeks 4 --ckpt trained_models/uninilm_ampds2_week4.pt
 
 # UKDALE (House 1) with the five selected appliances
@@ -53,45 +43,13 @@ python train_uninilm.py --data data/house_1_prepared.csv \
 
 Optional arguments: `--data` (aligned CSV), `--appliances` (target columns), `--epochs`, `--lr`, `--batch-size`, `--train-weeks`, `--ckpt` (checkpoint path), `--prefix` (log prefix), `--force-train` (discard existing checkpoints).
 
----
-
-## Supplementary Evaluation Scripts
-
-All scripts read the test split with `train_size = val_size = 40320` (4-week configuration) and load the UniNILM checkpoint from `trained_models/uninilm_ampds2_week4.pt` (override with the `UNINILM_AMPDS2_CKPT` environment variable; the UKDALE scripts use `UNINILM_UKDALE_CKPT`, default `trained_models/uninilm_ukdale_week4.pt`).
-
-### 1) Concurrent-load analysis
-
-| Script | Description |
-|---|---|
-| `concurrent_analysis.py` | MAE per number of concurrently active appliances (10 W on-threshold, non-overlapping 480-step windows). Reports fine-grained values (0–8 concurrent appliances) and grouped values (isolated 0–1 / light 2–3 / busy ≥ 4). |
-| `make_concurrent_figure.py` | Builds `results/concurrent_analysis.pdf` and `.png` from the JSON output. |
-
-### 2) On/off detection metrics
-
-| Script | Description |
-|---|---|
-| `compute_onoff_metrics.py` | Step-level F1/precision/recall and event-level ATP/ITP at a fixed 10 W threshold. |
-| `compute_onoff_calibrated.py` | Per-appliance thresholds selected on the **validation set** (grid search 5–100 W, F1-maximizing) and then applied to the test set. |
-| `atp_itp_calibrated.py` | Event-level ATP/ITP/miss/FP counts under the calibrated thresholds written by `compute_onoff_calibrated.py`. |
-
-### 3) Drop robustness
-
-| Script | Description |
-|---|---|
-| `dropout_sim.py` | Randomly zeroes 5/10/20% of the input time steps at inference and measures MAE degradation on the test split. |
-
-### 4) Cross-household generalization
-
-| Script | Description |
-|---|---|
-| `cross_rerun.py` | UKDALE House 1 (training) to House 5 (testing) cross-household experiment. Normalization statistics come from the first 4 weeks of House 5, appliances that are missing in House 5 are excluded, and the MAE is weighted by the number of valid samples per appliance. |
-| `verify_ukdale_mae.py` | Per-appliance MAE sanity check for the UKDALE model. |
+**Outputs.** Checkpoints are written to the path given by `--ckpt` (default `trained_models/best_UniNILM.pt`), and a JSON summary of the test results to `trained_models/uninilm_results.json`.
 
 ---
 
 ## How to Run
 
-**Dependencies.** Python 3.10+, PyTorch (CUDA recommended), NumPy, Pandas, Matplotlib, and `mamba_ssm` (optional; without it the pure-PyTorch SSM fallback is used).
+**Dependencies.** Python 3.10+, PyTorch (CUDA recommended), NumPy, Pandas, and `mamba_ssm` (optional; without it the pure-PyTorch SSM fallback is used).
 
 **Data.** Dataset files are not distributed with this repository. Place the aligned CSVs under `data/`, or point the environment variables to them:
 
@@ -102,25 +60,15 @@ export UKDALE_PATH=/path/to/house_5_prepared.csv
 
 The aligned AMPds2 file is expected to contain a `unix_ts` column, the aggregate active power in `SP`, and the eight appliance columns `BME, DWE, FGE, TVE, RSE, DNE, HPE, CWE`. The UKDALE files follow the same layout with the five selected appliance columns.
 
-**Checkpoints.** Pretrained weights are not included. Train the model with `train_uninilm.py`; the evaluation scripts expect the checkpoint paths described above (`--ckpt` can be used to write any path).
-
-**Outputs.** Every evaluation script writes its JSON output and any generated figure to `results/`, which is created automatically.
+**Checkpoints.** Pretrained weights are not included; train the model with `train_uninilm.py` (`--ckpt` can be used to write any path).
 
 ```bash
 python train_uninilm.py --train-weeks 4 --ckpt trained_models/uninilm_ampds2_week4.pt
-python evaluation/concurrent_analysis.py
-python evaluation/make_concurrent_figure.py
-python evaluation/compute_onoff_metrics.py
-python evaluation/compute_onoff_calibrated.py
-python evaluation/atp_itp_calibrated.py
-python evaluation/dropout_sim.py
 ```
 
 ---
 
 ## Notes
 
-1. Per-appliance threshold calibration (grid 5–100 W, step 5 W) is performed on the **validation split only**; the test split is used solely to report the metrics for the selected thresholds.
-2. `dropout_sim.py` masks input time steps at inference only; the model is not retrained or adapted.
-3. In `cross_rerun.py`, `train_size = 40320` corresponds to the first 4 weeks of House 5 used for normalization statistics.
-4. All scripts fall back to CPU when CUDA is unavailable, but full training runs are intended for a GPU.
+1. The script falls back to CPU when CUDA is unavailable, but full training runs are intended for a GPU.
+2. `--train-weeks 4` reproduces the 4-week split (40,320 training / 40,320 validation samples) used for the reported results; the test partition is identical in both the 4-week and 8-week settings.
